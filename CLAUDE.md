@@ -1,7 +1,7 @@
 # txn-ledger: Idempotent Digital Transaction Validation & State-Integrity Ledger
 
 Educational simulation engine. Python 3.12, boto3, pytest, moto.
-AWS services: EC2 (runtime), SQS, DynamoDB, SNS, IAM. Region ap-south-1.
+AWS services: EC2 (runtime), SQS, DynamoDB, SNS, IAM. Region ap-southeast-2 (Asia Pacific, Sydney). IAM is global.
 
 ## Hard rules
 - NEVER use or call the AWS CLI (`aws ...`), not in code, scripts, docs or tests.

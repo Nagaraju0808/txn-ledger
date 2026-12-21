@@ -1,0 +1,18 @@
+[Unit]
+Description=txn-ledger SQS worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/txn-ledger
+EnvironmentFile=/home/ubuntu/txn-ledger/.env
+ExecStart=/home/ubuntu/txn-ledger/.venv/bin/python -m worker.consumer
+Restart=on-failure
+RestartSec=5
+# The worker finishes its current batch on SIGTERM; a long poll can take up to 20 s.
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
