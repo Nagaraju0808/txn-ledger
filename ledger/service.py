@@ -2,7 +2,9 @@
 
 Every rejection is stored in TxnRejections (once per submission_id), so calling
 this twice with the same submission_id (an SQS redelivery) gives the same answer
-and writes nothing new.
+and writes nothing new to the ledger. A small receipt per submission_id (first
+outcome wins) is kept in TxnSubmissions so the web app can show what happened
+to each message.
 """
 
 from __future__ import annotations
@@ -41,6 +43,10 @@ class LedgerService:
     ) -> Outcome:
         now = now or self.clock()
         outcome, request, source = self._process(submission_id, raw_body, now)
+        try:
+            self.repo.record_receipt(submission_id, outcome, now)
+        except Exception:  # a lookup aid for the web app; never changes the result
+            log.exception("could not store the receipt for %s", submission_id)
         if self.detector is not None:
             try:
                 self.detector.observe(outcome, request, source, now)

@@ -24,10 +24,12 @@ something looks risky.
 ```mermaid
 flowchart LR
     P[simulator/producer.py] -->|SendMessage| Q[(SQS txn-submissions)]
+    A[web app on Lambda] -->|SendMessage| Q
+    A -.->|reads| D
     Q -->|after 3 failed receives| DLQ[(SQS txn-submissions-dlq)]
     Q -->|ReceiveMessage| W[worker/consumer.py on EC2]
     W -->|validate: pure Python| W
-    W -->|TransactWriteItems with conditions| D[(DynamoDB TxnAccounts, TxnTransactions, TxnIdempotency, TxnEvents, TxnRejections)]
+    W -->|TransactWriteItems with conditions| D[(DynamoDB TxnAccounts, TxnTransactions, TxnIdempotency, TxnEvents, TxnRejections, TxnSubmissions)]
     W -->|Publish on risky patterns| S[SNS txn-anomaly-alerts]
     S --> E[email]
 ```
@@ -74,7 +76,11 @@ Codes decided while writing to DynamoDB:
 | `IDEMPOTENCY_KEY_CONFLICT` | the key was already used with a **different** payload |
 | `CONCURRENT_UPDATE_RETRY_EXHAUSTED` | the account kept changing under us; 3 retries were not enough (safe to resend with the same key) |
 
-Every rejection is saved in `TxnRejections`, keyed by the SQS message id.
+Every rejection is saved in `TxnRejections`, keyed by the SQS message id. A short receipt
+of every message's outcome (COMMITTED, REPLAYED or REJECTED; the first outcome wins) is kept
+in `TxnSubmissions` for 7 days, so the web app can show what happened to each message. The
+receipt is only a lookup aid: it never changes a balance or an event, and a failure to write
+it never changes the result.
 
 Money is always an integer number of **paise** (`amount_minor`). There are no floats anywhere,
 and the code refuses to write a float to DynamoDB.
@@ -132,20 +138,25 @@ There is at most one e-mail per (rule, account) every 5 minutes. The subject loo
 `rule` and `severity`. A broken SNS call is logged and never fails a transfer. The windows live in
 memory, one set per worker process; a multi-worker version would keep the counters in DynamoDB.
 
-## Web dashboard (read-only)
+## Web app
 
-`dashboard/app.py` is a small web page served by **AWS Lambda through a Function URL** (HTTPS). It shows:
-- account balances
-- ledger health: money conserved, no negative balances, no event gaps
-- transaction and rejection counts
-- the newest transactions and rejections
-- queue and DLQ depth
-- the event history of any transaction (click its id)
+`dashboard/app.py` (routing, login, AWS calls) and `dashboard/ui.py` (the pages) make a small
+web app served by **AWS Lambda through a Function URL** (HTTPS). No JavaScript.
 
-It refreshes every 30 seconds.
+| Page | What it does |
+|---|---|
+| Overview | Balances, ledger health (money conserved, no negative balances, no event gaps), counts, newest transactions and rejections, queue and DLQ depth. Refreshes every 30 s. |
+| Send a transfer | A simple form, or the raw JSON message for experiments. After sending, a page shows each step live: queue → worker → 12 checks → idempotency → all-or-nothing write → risk check → delete. Buttons resend the same request (REPLAYED) or reuse the key with another amount (IDEMPOTENCY_KEY_CONFLICT). |
+| Scenarios | One-click demos: normal, every broken message, replay, conflict, 10-thread race, overdraw race, burst (VELOCITY alert). Shows every message's result next to what was expected. |
+| Transaction | One transaction and its append-only event history. |
+| How it works | The journey, the 12 checks in order, why duplicates cannot happen, the risk rules and all 18 codes. |
+
+The app goes through the same path as every other client: it only puts messages on the queue.
+The worker on EC2 does all checking and writing.
 
 - **Login:** a sign-in page (user `admin`) sets a signed, HttpOnly, Secure, SameSite=Strict session cookie for 12 hours; "Sign out" clears it. HTTP Basic auth also works for scripts (`curl -u admin:...`). Only the sha256 of the password is stored, in the function's settings. Without it, every request is refused.
-- **Read-only:** its IAM role (`TxnLedgerDashboardRole`) may only Scan, Query and GetItem on the `Txn*` tables, read queue attributes, and write its own logs.
+- **POSTs** (sending, scenarios) need the session cookie and a CSRF token derived from it; Basic auth can only read.
+- **Least privilege:** its IAM role (`TxnLedgerDashboardRole`) may Scan, Query, GetItem and BatchGetItem on the `Txn*` tables, read queue attributes, `SendMessage` to `txn-submissions` only (not the DLQ), and write its own logs. It cannot write to any table.
 - **Deploy or update** (boto3, safe to re-run). The first run prints the URL and a password once:
 
   ```bash

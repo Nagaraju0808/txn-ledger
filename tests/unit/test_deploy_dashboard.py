@@ -1,4 +1,4 @@
-"""deploy_dashboard.py against moto: idempotent, read-only policy, password handling."""
+"""deploy_dashboard.py against moto: idempotent, least-privilege policy, password handling."""
 
 import boto3
 import pytest
@@ -69,12 +69,19 @@ def test_delete(run):
     assert not [r for r in iam.list_roles()["Roles"] if r["RoleName"] == dd.ROLE_NAME]
 
 
-def test_policy_is_read_only():
+def test_policy_never_writes_ledger_tables_and_only_sends_to_main_queue():
     doc = dd.dashboard_policy("123456789012", REGION)
-    actions = [a for s in doc["Statement"] for a in s["Action"]]
-    data_actions = [a for a in actions if not a.startswith("logs:")]
-    assert all(a.split(":")[1].startswith(("Scan", "Query", "Get")) for a in data_actions)
-    resources = [r for s in doc["Statement"] for r in s["Resource"]]
+    by_sid = {st["Sid"]: st for st in doc["Statement"]}
+    ddb_actions = [a for st in doc["Statement"] for a in st["Action"] if a.startswith("dynamodb:")]
+    assert all(
+        a.split(":")[1].startswith(("Scan", "Query", "Get", "BatchGet")) for a in ddb_actions
+    )
+    send = by_sid["SendSubmissions"]
+    assert send["Action"] == ["sqs:SendMessage"]
+    assert send["Resource"] == [f"arn:aws:sqs:{REGION}:123456789012:txn-submissions"]  # no DLQ
+    sqs_actions = [a for st in doc["Statement"] for a in st["Action"] if a.startswith("sqs:")]
+    assert set(sqs_actions) == {"sqs:GetQueueAttributes", "sqs:SendMessage"}
+    resources = [r for st in doc["Statement"] for r in st["Resource"]]
     assert all("123456789012" in r and REGION in r for r in resources)
 
 

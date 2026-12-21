@@ -19,10 +19,12 @@ class Settings:
     table_idempotency: str = "TxnIdempotency"
     table_events: str = "TxnEvents"
     table_rejections: str = "TxnRejections"
+    table_submissions: str = "TxnSubmissions"
     queue_url: str = ""
     dlq_url: str = ""
     alert_topic_arn: str = ""
     idempotency_ttl_hours: int = 24
+    receipt_ttl_days: int = 7
     max_amount_minor: int = 10_000_000
     high_value_minor: int = 5_000_000
 
@@ -45,10 +47,12 @@ class Settings:
             table_idempotency=s("TABLE_IDEMPOTENCY", d.table_idempotency),
             table_events=s("TABLE_EVENTS", d.table_events),
             table_rejections=s("TABLE_REJECTIONS", d.table_rejections),
+            table_submissions=s("TABLE_SUBMISSIONS", d.table_submissions),
             queue_url=s("QUEUE_URL", ""),
             dlq_url=s("DLQ_URL", ""),
             alert_topic_arn=s("ALERT_TOPIC_ARN", ""),
             idempotency_ttl_hours=i("IDEMPOTENCY_TTL_HOURS", d.idempotency_ttl_hours),
+            receipt_ttl_days=i("RECEIPT_TTL_DAYS", d.receipt_ttl_days),
             max_amount_minor=i("MAX_AMOUNT_MINOR", d.max_amount_minor),
             high_value_minor=i("HIGH_VALUE_MINOR", d.high_value_minor),
         )

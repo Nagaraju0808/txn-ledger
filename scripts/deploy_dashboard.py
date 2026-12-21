@@ -1,4 +1,4 @@
-"""Deploy (or update) the read-only dashboard as an AWS Lambda function with a Function URL.
+"""Deploy (or update) the txn-ledger web app as an AWS Lambda function with a Function URL.
 
 Idempotent: existing resources are reused and updated, never duplicated.
 
@@ -38,6 +38,7 @@ HANDLER = "dashboard.app.handler"
 PACKAGE_FILES = (
     "dashboard/__init__.py",
     "dashboard/app.py",
+    "dashboard/ui.py",
     "config/__init__.py",
     "config/settings.py",
     "ledger/__init__.py",
@@ -48,6 +49,8 @@ PACKAGE_FILES = (
     "ledger/state_machine.py",
     "scripts/__init__.py",
     "scripts/report.py",
+    "simulator/__init__.py",
+    "simulator/producer.py",
 )
 LAMBDA_TRUST = {
     "Version": "2012-10-17",
@@ -74,14 +77,23 @@ def build_zip(root: Path = ROOT) -> bytes:
 
 
 def dashboard_policy(account_id: str, region: str) -> dict:
-    """Read-only: scan/query the Txn* tables, read queue sizes, write its own logs."""
+    """Read the Txn* tables and queue sizes, send to txn-submissions, write its own logs.
+
+    The app never writes to a ledger table: it may only put messages on the main queue
+    (not the dead-letter queue), like any other client.
+    """
     return {
         "Version": "2012-10-17",
         "Statement": [
             {
                 "Sid": "ReadLedgerTables",
                 "Effect": "Allow",
-                "Action": ["dynamodb:Scan", "dynamodb:Query", "dynamodb:GetItem"],
+                "Action": [
+                    "dynamodb:Scan",
+                    "dynamodb:Query",
+                    "dynamodb:GetItem",
+                    "dynamodb:BatchGetItem",
+                ],
                 "Resource": [f"arn:aws:dynamodb:{region}:{account_id}:table/Txn*"],
             },
             {
@@ -89,6 +101,12 @@ def dashboard_policy(account_id: str, region: str) -> dict:
                 "Effect": "Allow",
                 "Action": ["sqs:GetQueueAttributes"],
                 "Resource": [f"arn:aws:sqs:{region}:{account_id}:txn-submissions*"],
+            },
+            {
+                "Sid": "SendSubmissions",
+                "Effect": "Allow",
+                "Action": ["sqs:SendMessage"],
+                "Resource": [f"arn:aws:sqs:{region}:{account_id}:txn-submissions"],
             },
             {
                 "Sid": "OwnLogs",

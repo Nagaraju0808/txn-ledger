@@ -50,3 +50,34 @@ def test_same_submission_id_twice_commit_then_replay(service, repo):
 
 def test_default_clock_used(service):
     assert service.process_submission("s-1", json.dumps(body())).status == "COMMITTED"
+
+
+def test_receipt_records_each_outcome(service, repo):
+    raw = json.dumps(body())
+    service.process_submission("m-1", raw, NOW)
+    service.process_submission("m-2", raw, NOW)
+    service.process_submission("m-3", json.dumps(body(amount_minor=0)), NOW)
+    r1, r2, r3 = (repo.get_receipt(m) for m in ("m-1", "m-2", "m-3"))
+    assert r1["status"] == "COMMITTED" and r1["transaction_id"].startswith("txn_")
+    assert r2["status"] == "REPLAYED" and r2["transaction_id"] == r1["transaction_id"]
+    assert r3["status"] == "REJECTED" and r3["code"] == "BUSINESS_AMOUNT_NOT_POSITIVE"
+    assert r3["field"] == "amount_minor"
+    assert r1["expires_at"] == int(NOW.timestamp()) + 7 * 86400
+
+
+def test_receipt_first_outcome_wins_on_redelivery(service, repo):
+    raw = json.dumps(body())
+    service.process_submission("m-1", raw, NOW)
+    again = service.process_submission("m-1", raw, NOW)  # SQS redelivery: a replay
+    assert again.status == "REPLAYED"
+    assert repo.get_receipt("m-1")["status"] == "COMMITTED"
+
+
+def test_receipt_failure_never_changes_the_outcome(service, repo, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("table missing")
+
+    monkeypatch.setattr(repo, "record_receipt", boom)
+    out = service.process_submission("m-1", json.dumps(body()), NOW)
+    assert out.status == "COMMITTED"
+    assert repo.get_receipt("m-1") is None

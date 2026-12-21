@@ -38,3 +38,10 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
 - [x] dashboard/app.py (Lambda handler, Basic auth with sha256 of the password, read-only data, HTML escaped), scripts/deploy_dashboard.py (idempotent), tests test_dashboard.py + test_deploy_dashboard.py. config/settings.py now imports python-dotenv lazily (not in the Lambda runtime).
 - [x] Deployed to ap-southeast-2 through the AWS MCP connector (function txn-ledger-dashboard, role TxnLedgerDashboardRole, policy TxnLedgerDashboardPolicy, public Function URL; the password is not stored anywhere in git).
 - [x] Login fix: browsers showed only "Login required" because Lambda Function URLs do not pass the WWW-Authenticate header through, so no password box appeared. The dashboard now has its own sign-in page (form POST /login, signed HttpOnly/Secure/SameSite=Strict session cookie for 12 h, Sign out link). Basic auth still works for scripts. Redeployed to Lambda.
+
+## Web app (interactive UI)
+- [x] Receipts: `TxnSubmissions` (pk submission_id, TTL expires_at, 7 days). The worker stores each message's first outcome (best effort, never changes the result). Added to provision_aws.py, check_aws.py, settings, .env.example.
+- [x] dashboard/ui.py + dashboard/app.py: Overview, Send a transfer (form + raw JSON) with a live step-by-step result page, Scenarios (7 one-click demos with expected vs actual), Transaction history, How it works. CSRF token on every POST; Basic auth read-only.
+- [x] Lambda policy: + dynamodb:BatchGetItem, + sqs:SendMessage on txn-submissions only. Still no table writes.
+- [x] Tests: tests/unit/test_webapp.py (send → track, replay/conflict buttons, every rejection step, scenarios, CSRF, bad ids), receipt tests in test_service.py.
+- [ ] Deploy: create TxnSubmissions + TTL, update worker on EC2, update the Lambda code and policy, check live.
