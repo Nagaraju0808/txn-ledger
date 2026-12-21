@@ -44,4 +44,5 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
 - [x] dashboard/ui.py + dashboard/app.py: Overview, Send a transfer (form + raw JSON) with a live step-by-step result page, Scenarios (7 one-click demos with expected vs actual), Transaction history, How it works. CSRF token on every POST; Basic auth read-only.
 - [x] Lambda policy: + dynamodb:BatchGetItem, + sqs:SendMessage on txn-submissions only. Still no table writes.
 - [x] Tests: tests/unit/test_webapp.py (send → track, replay/conflict buttons, every rejection step, scenarios, CSRF, bad ids), receipt tests in test_service.py.
-- [ ] Deploy: create TxnSubmissions + TTL, update worker on EC2, update the Lambda code and policy, check live.
+- [x] Deployed: TxnSubmissions + TTL created, worker on EC2 fast-forwarded to this branch and restarted (check_aws 12/12 OK), Lambda code + policy updated, every page checked live.
+- [x] RUNBOOK.md: step-by-step instructions (web app, EC2 terminal, tests, setup from nothing). Screen recording of the full run made against the live app.

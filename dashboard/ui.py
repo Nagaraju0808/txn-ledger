@@ -87,8 +87,10 @@ SCENARIOS: dict[str, dict[str, Any]] = {
         "n": 8,
         "title": "Burst (risk alert)",
         "sends": "8 quick ₹1 transfers from ACC-000001.",
-        "expect": "8 COMMITTED. More than 5 in 60 seconds fires the VELOCITY rule: transfers "
-        "6 to 8 are FLAGGED and an alert email is sent.",
+        "expect": "8 COMMITTED. More than 5 committed transfers from one account in 60 seconds "
+        "fires the VELOCITY rule: every transfer past the 5th is FLAGGED (6 to 8 if nothing "
+        "else left ACC-000001 in the last minute) and an alert email is sent, at most once "
+        "per 5 minutes.",
     },
 }
 
