@@ -35,6 +35,15 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def emit_line(line: str) -> None:
+    """Print one log line and flush at once.
+
+    Under systemd stdout is a pipe, so Python would buffer lines and the journal
+    would get them late and glued together. Flushing keeps one JSON line per message.
+    """
+    print(line, flush=True)
+
+
 def build_service(settings: Settings, session: boto3.session.Session | None = None):
     """Wire the real boto3 clients (credentials come from the IAM role on EC2)."""
     session = session or boto3.session.Session(region_name=settings.aws_region)
@@ -52,7 +61,7 @@ class Consumer:
         service: LedgerService,
         queue_url: str,
         clock: Callable[[], datetime] = utc_now,
-        emit: Callable[[str], None] = print,
+        emit: Callable[[str], None] = emit_line,
         wait_seconds: int = 20,
     ):
         if not queue_url:

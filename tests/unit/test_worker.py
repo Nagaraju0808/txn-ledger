@@ -134,3 +134,13 @@ def test_main_runs_once(queue, ddb, monkeypatch, capsys):
         get_settings.cache_clear()
     line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert line["status"] == "COMMITTED"
+
+
+def test_default_emit_flushes_each_line(monkeypatch):
+    from worker import consumer as mod
+
+    calls = []
+    monkeypatch.setattr("builtins.print", lambda *a, **kw: calls.append((a, kw)))
+    mod.emit_line('{"a":1}')
+    assert calls == [(('{"a":1}',), {"flush": True})]
+    assert Consumer.__init__.__defaults__[1] is mod.emit_line

@@ -22,3 +22,14 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
 ## What is left (for the user)
 - Click "Confirm subscription" in the AWS SNS e-mail.
 - After the PR is merged: Part E of the guide (clone on EC2, scripts/ec2_setup.sh, fill .env, systemd service, run the demo and RUN_INTEGRATION=1 tests).
+
+## Part E: running on EC2 (done through the AWS MCP connector, using SSM Run Command)
+- [x] Temporarily attached AmazonSSMManagedInstanceCore to TxnLedgerEC2Role (so commands could run without SSH); detached again at the end.
+- [x] Cloned main on txn-ledger-dev, ran scripts/ec2_setup.sh, wrote .env (on the instance only, chmod 600).
+- [x] scripts/check_aws.py: all 10 OK (SNS subscription still pending until the e-mail link is clicked).
+- [x] Unit tests on EC2: 195 passed; ruff clean.
+- [x] Integration tests against real AWS (RUN_INTEGRATION=1): 3 passed (race same key, race overdraw, end-to-end SQS).
+- [x] txn-worker systemd service installed, enabled, active.
+- [x] Demo (seed --reset + all 7 simulator modes): queue and DLQ drained to 0; report: money conserved (1,600,000), no negative balances, no event gaps, every validation code seen once.
+- [x] Bug found in the demo: worker log lines were buffered under systemd (63 messages, only 44 lines in the journal). Fixed: flush each line + PYTHONUNBUFFERED=1 in the unit file (follow-up PR).
+- [ ] After the follow-up PR is merged: on EC2 run `bash scripts/deploy_update.sh` and `sudo cp deploy/txn-worker.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart txn-worker`.
