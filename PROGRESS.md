@@ -33,3 +33,7 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
 - [x] Demo (seed --reset + all 7 simulator modes): queue and DLQ drained to 0; report: money conserved (1,600,000), no negative balances, no event gaps, every validation code seen once.
 - [x] Bug found in the demo: worker log lines were buffered under systemd (63 messages, only 44 lines in the journal). Fixed: flush each line + PYTHONUNBUFFERED=1 in the unit file (follow-up PR).
 - [ ] After the follow-up PR is merged: on EC2 run `bash scripts/deploy_update.sh` and `sudo cp deploy/txn-worker.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart txn-worker`.
+
+## Dashboard
+- [x] dashboard/app.py (Lambda handler, Basic auth with sha256 of the password, read-only data, HTML escaped), scripts/deploy_dashboard.py (idempotent), tests test_dashboard.py + test_deploy_dashboard.py. config/settings.py now imports python-dotenv lazily (not in the Lambda runtime).
+- [x] Deployed to ap-southeast-2 through the AWS MCP connector (function txn-ledger-dashboard, role TxnLedgerDashboardRole, policy TxnLedgerDashboardPolicy, public Function URL; the password is not stored anywhere in git).

@@ -132,6 +132,28 @@ There is at most one e-mail per (rule, account) every 5 minutes. The subject loo
 `rule` and `severity`. A broken SNS call is logged and never fails a transfer. The windows live in
 memory, one set per worker process; a multi-worker version would keep the counters in DynamoDB.
 
+## Web dashboard (read-only)
+
+`dashboard/app.py` is a small web page served by **AWS Lambda through a Function URL** (HTTPS). It shows:
+- account balances
+- ledger health: money conserved, no negative balances, no event gaps
+- transaction and rejection counts
+- the newest transactions and rejections
+- queue and DLQ depth
+- the event history of any transaction (click its id)
+
+It refreshes every 30 seconds.
+
+- **Login:** HTTP Basic auth, user `admin`. Only the sha256 of the password is stored, in the function's settings. Without it, every request is refused.
+- **Read-only:** its IAM role (`TxnLedgerDashboardRole`) may only Scan, Query and GetItem on the `Txn*` tables, read queue attributes, and write its own logs.
+- **Deploy or update** (boto3, safe to re-run). The first run prints the URL and a password once:
+
+  ```bash
+  python scripts/deploy_dashboard.py --region ap-southeast-2
+  python scripts/deploy_dashboard.py --region ap-southeast-2 --new-password   # rotate
+  python scripts/deploy_dashboard.py --region ap-southeast-2 --delete
+  ```
+
 ## Provision the AWS resources
 
 The resources for this project were created with the AWS MCP connector. If you don't have it,
