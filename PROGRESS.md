@@ -10,7 +10,7 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
   - IAM TxnLedgerAppPolicy, TxnLedgerEC2Role + instance profile
   - EC2 txn-ledger-sg + t3.micro txn-ledger-dev (running)
   - conditional-write test passed; demo accounts seeded (ACC-000001/2/3/9)
-- [ ] Step 1: scripts/provision_aws.py + moto test
+- [x] Step 1: scripts/provision_aws.py (idempotent, --dry-run, --no-ec2, --delete) + tests/unit/test_provision.py (9 tests). Also added pytest.ini, requirements*.txt, ruff.toml early because the tests need them.
 - [ ] Step 2: skeleton, model, reason codes, validation
 - [ ] Step 3: repository, idempotent writes, events, service
 - [ ] Step 4: anomaly rules + SNS
