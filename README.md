@@ -51,7 +51,7 @@ The same input always gives the same result and the same code. Nothing is writte
 | # | Check | Code |
 |---|---|---|
 | 0 | body is a JSON object | `MESSAGE_NOT_JSON` |
-| 1 | required fields present (in this order: idempotency_key, source_account, dest_account, amount_minor, currency, txn_type, created_at) | `SCHEMA_REQUIRED_FIELD_MISSING` |
+| 1 | required fields present; `null` counts as missing (in this order: idempotency_key, source_account, dest_account, amount_minor, currency, txn_type, created_at) | `SCHEMA_REQUIRED_FIELD_MISSING` |
 | 2 | no unknown fields (the client may not send `transaction_id`) | `SCHEMA_UNKNOWN_FIELD` |
 | 3 | types: strings are strings, amount is an int (not bool, not float), txn_type is `TRANSFER`, memo at most 140 chars | `FORMAT_INVALID_TYPE` |
 | 4 | idempotency key: 8-64 characters from `A-Z a-z 0-9 _ -` | `FORMAT_INVALID_IDEMPOTENCY_KEY` |

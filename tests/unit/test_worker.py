@@ -117,3 +117,20 @@ def test_build_service_wires_clients(ddb):
     svc = build_service(SETTINGS)
     assert svc.repo.get_account("ACC-000001").balance_minor == 1_000_000
     assert svc.detector is not None
+
+
+def test_main_runs_once(queue, ddb, monkeypatch, capsys):
+    from config.settings import get_settings
+    from worker import consumer as mod
+
+    sqs, url = queue
+    sqs.send_message(QueueUrl=url, MessageBody=json.dumps(body()))
+    monkeypatch.setenv("QUEUE_URL", url)
+    monkeypatch.setattr(mod.Consumer, "install_signal_handlers", lambda self: None)
+    get_settings.cache_clear()
+    try:
+        assert mod.main(["--once"]) == 0
+    finally:
+        get_settings.cache_clear()
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["status"] == "COMMITTED"
