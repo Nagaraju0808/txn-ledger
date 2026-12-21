@@ -12,7 +12,7 @@ REGION = "ap-southeast-2"
 
 
 @pytest.fixture
-def aws(monkeypatch, tmp_path):
+def mocked_env(monkeypatch, tmp_path):
     for k, v in {
         "AWS_ACCESS_KEY_ID": "testing",
         "AWS_SECRET_ACCESS_KEY": "testing",
@@ -93,7 +93,7 @@ EXPECTED = {
 }
 
 
-def test_run_twice_creates_each_resource_once(aws, capsys):
+def test_run_twice_creates_each_resource_once(mocked_env, capsys):
     assert pa.main(["--email", "alerts@example.com", "--region", REGION]) == 0
     assert counts() == EXPECTED
     first = capsys.readouterr().out
@@ -107,7 +107,7 @@ def test_run_twice_creates_each_resource_once(aws, capsys):
     assert second.count("exists") >= 12
 
 
-def test_queue_settings_ttl_and_ssh_rule(aws):
+def test_queue_settings_ttl_and_ssh_rule(mocked_env):
     pa.main(["--email", "alerts@example.com", "--region", REGION])
     sqs = boto3.client("sqs", region_name=REGION)
     url = sqs.get_queue_url(QueueName="txn-submissions")["QueueUrl"]
@@ -130,22 +130,22 @@ def test_queue_settings_ttl_and_ssh_rule(aws):
     assert rules[0]["PrefixListIds"] and not rules[0].get("IpRanges")
 
 
-def test_output_file_written(aws):
+def test_output_file_written(mocked_env):
     pa.main(["--email", "alerts@example.com", "--region", REGION, "--no-ec2"])
-    text = (aws / "provision_output.env").read_text()
+    text = (mocked_env / "provision_output.env").read_text()
     assert f"AWS_REGION={REGION}" in text
     assert "TABLE_IDEMPOTENCY=TxnIdempotency" in text
     assert "QUEUE_URL=https://" in text
     assert "ALERT_TOPIC_ARN=arn:aws:sns:" in text
 
 
-def test_no_ec2_skips_instances(aws):
+def test_no_ec2_skips_instances(mocked_env):
     pa.main(["--email", "alerts@example.com", "--region", REGION, "--no-ec2"])
     c = counts()
     assert c["instances"] == 0 and c["sgs"] == 0 and c["topics"] == 1
 
 
-def test_dry_run_creates_nothing(aws, capsys):
+def test_dry_run_creates_nothing(mocked_env, capsys):
     assert pa.main(["--email", "alerts@example.com", "--region", REGION, "--dry-run"]) == 0
     c = counts()
     assert c["tables"] == [] and c["queues"] == 0 and c["topics"] == 0
@@ -153,7 +153,7 @@ def test_dry_run_creates_nothing(aws, capsys):
     assert "Plan" in capsys.readouterr().out
 
 
-def test_delete_requires_account_id(aws):
+def test_delete_requires_account_id(mocked_env):
     pa.main(["--email", "a@example.com", "--region", REGION, "--no-ec2"])
     assert (
         pa.main(
