@@ -8,6 +8,8 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/txn-ledger
 EnvironmentFile=/home/ubuntu/txn-ledger/.env
+# Write log lines to the journal straight away (no stdout buffering).
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/home/ubuntu/txn-ledger/.venv/bin/python -m worker.consumer
 Restart=on-failure
 RestartSec=5
