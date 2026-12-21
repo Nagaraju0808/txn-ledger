@@ -1,0 +1,24 @@
+# txn-ledger build progress
+
+Region: ap-southeast-2 (the organization's SCP allows only this Region). Branch: `claude/pensive-ramanujan-5ozghh`.
+Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/check_aws.py` or the AWS console to read them.
+
+- [x] Fix Region in CLAUDE.md (first commit)
+- [x] Step 0: real AWS resources created through the AWS MCP connector and checked
+  - 5 DynamoDB tables ACTIVE, TTL `expires_at` on TxnIdempotency ENABLED
+  - SQS txn-submissions (+ DLQ, maxReceiveCount 3), SNS txn-anomaly-alerts with an email subscription (PendingConfirmation until the user clicks the link)
+  - IAM TxnLedgerAppPolicy, TxnLedgerEC2Role + instance profile
+  - EC2 txn-ledger-sg + t3.micro txn-ledger-dev (running)
+  - conditional-write test passed; demo accounts seeded (ACC-000001/2/3/9)
+- [x] Step 1: scripts/provision_aws.py (idempotent, --dry-run, --no-ec2, --delete) + tests/unit/test_provision.py (9 tests). Also added pytest.ini, requirements*.txt, ruff.toml early because the tests need them.
+- [x] Step 2: config/settings.py, ledger/{codes,models,canonical,rules}.py, .env.example, tests (test_rules.py, test_models.py). Notes: txn_type != TRANSFER and memo > 140 chars use FORMAT_INVALID_TYPE; non-object JSON uses MESSAGE_NOT_JSON; payload_hash covers all fields except memo.
+- [x] Step 3: ledger/state_machine.py, repository.py (one TransactWriteItems per transfer, CancellationReasons + ALL_OLD mapping, 3 retries), service.py (LedgerService.process_submission), demo.py (seed data); tests/unit/conftest.py + test_repository/test_service/test_state_machine. Extra: flag_transaction() writes the FLAGGED event and sets the row state in one transaction; a redelivered submission_id that was rejected returns the stored rejection.
+- [x] Step 4: ledger/anomaly.py (HIGH_VALUE, VELOCITY, REPLAY_STORM, REJECTION_BURST; in-memory sliding windows; 5-min suppression; HIGH_VALUE/VELOCITY flag the txn even if the alert is suppressed), wired into LedgerService; tests/unit/test_anomaly.py (moto SNS -> SQS).
+- [x] Step 5: worker/consumer.py (Consumer + build_service, --once, --max-messages, SIGTERM/SIGINT), simulator/producer.py (7 modes), scripts/check_aws.py, seed_accounts.py, report.py; tests test_worker/test_producer/test_scripts.
+- [x] Step 6: tests/unit/test_boundaries.py, test_replay.py (incl. thread races on moto via LockedClient), tests/integration/ (conftest skip unless RUN_INTEGRATION=1, race_same_key, race_overdraw, end_to_end_sqs), TESTING.md. Overdraw test resends retry-exhausted transfers with the same key before asserting exactly 5 commits.
+- [x] Step 7: scripts/ec2_setup.sh, scripts/deploy_update.sh, deploy/txn-worker.service, README.md (mermaid architecture + state machine, code table, idempotency explanation, provision/test/deploy/demo). grep for AWS CLI use: none (only "provision_aws import" lines match).
+- [x] Step 8: final review against the 6 goals. Added tests for flag failures, orphan flag, append_event give-up, unexpected DynamoDB errors, event paging, worker main(); removed unused IDX_IDEMPOTENCY; README notes null = missing. Coverage: ledger/ 99%, worker/ 99% (195 unit tests). PR "Complete txn-ledger build" opened.
+
+## What is left (for the user)
+- Click "Confirm subscription" in the AWS SNS e-mail.
+- After the PR is merged: Part E of the guide (clone on EC2, scripts/ec2_setup.sh, fill .env, systemd service, run the demo and RUN_INTEGRATION=1 tests).
