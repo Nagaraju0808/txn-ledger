@@ -12,7 +12,7 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
   - conditional-write test passed; demo accounts seeded (ACC-000001/2/3/9)
 - [x] Step 1: scripts/provision_aws.py (idempotent, --dry-run, --no-ec2, --delete) + tests/unit/test_provision.py (9 tests). Also added pytest.ini, requirements*.txt, ruff.toml early because the tests need them.
 - [x] Step 2: config/settings.py, ledger/{codes,models,canonical,rules}.py, .env.example, tests (test_rules.py, test_models.py). Notes: txn_type != TRANSFER and memo > 140 chars use FORMAT_INVALID_TYPE; non-object JSON uses MESSAGE_NOT_JSON; payload_hash covers all fields except memo.
-- [ ] Step 3: repository, idempotent writes, events, service
+- [x] Step 3: ledger/state_machine.py, repository.py (one TransactWriteItems per transfer, CancellationReasons + ALL_OLD mapping, 3 retries), service.py (LedgerService.process_submission), demo.py (seed data); tests/unit/conftest.py + test_repository/test_service/test_state_machine. Extra: flag_transaction() writes the FLAGGED event and sets the row state in one transaction; a redelivered submission_id that was rejected returns the stored rejection.
 - [ ] Step 4: anomaly rules + SNS
 - [ ] Step 5: worker, simulator, helper scripts
 - [ ] Step 6: boundary / replay / concurrency tests

@@ -66,3 +66,19 @@ class ValidationResult:
     @classmethod
     def fail(cls, code: RejectionCode, field: str | None, detail: str) -> ValidationResult:
         return cls(ok=False, code=code, field=field, detail=detail)
+
+
+COMMITTED = "COMMITTED"
+REPLAYED = "REPLAYED"
+REJECTED = "REJECTED"
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """Final result of processing one submission."""
+
+    status: str  # COMMITTED | REPLAYED | REJECTED
+    transaction_id: str | None = None
+    code: RejectionCode | None = None
+    field: str | None = None
+    detail: str | None = None
