@@ -144,7 +144,7 @@ memory, one set per worker process; a multi-worker version would keep the counte
 
 It refreshes every 30 seconds.
 
-- **Login:** HTTP Basic auth, user `admin`. Only the sha256 of the password is stored, in the function's settings. Without it, every request is refused.
+- **Login:** a sign-in page (user `admin`) sets a signed, HttpOnly, Secure, SameSite=Strict session cookie for 12 hours; "Sign out" clears it. HTTP Basic auth also works for scripts (`curl -u admin:...`). Only the sha256 of the password is stored, in the function's settings. Without it, every request is refused.
 - **Read-only:** its IAM role (`TxnLedgerDashboardRole`) may only Scan, Query and GetItem on the `Txn*` tables, read queue attributes, and write its own logs.
 - **Deploy or update** (boto3, safe to re-run). The first run prints the URL and a password once:
 

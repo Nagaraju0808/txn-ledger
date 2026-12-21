@@ -4,9 +4,10 @@ It shows account balances, ledger health (money conserved, no negative balances,
 no event gaps), transaction and rejection counts, the newest transactions and
 rejections, queue depths, and the event history of one transaction (?txn=...).
 
-Login: HTTP Basic auth. The password is never stored: only its sha256 is kept in
-the DASHBOARD_PASSWORD_SHA256 environment variable. If that variable is missing,
-every request is refused (fail closed).
+Login: a sign-in form sets a signed, HttpOnly, Secure, SameSite=Strict session cookie
+(12 hours). HTTP Basic auth also works (handy for curl). The password is never stored:
+only its sha256 is kept in the DASHBOARD_PASSWORD_SHA256 environment variable. If that
+variable is missing, every request is refused (fail closed).
 
 The Lambda role may only read the Txn* tables and the queue attributes; this code
 never writes anything.
@@ -21,7 +22,9 @@ import hmac
 import html
 import os
 import re
+import time
 from typing import Any
+from urllib.parse import parse_qs
 
 import boto3
 
@@ -37,7 +40,8 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+    "form-action 'self'; frame-ancestors 'none'",
 }
 
 
@@ -290,7 +294,7 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
 </style></head><body>
 <header><h1>txn-ledger · ledger dashboard</h1>
 <span class="muted">Read-only · ap-southeast-2 · refreshes every 30 s ·
-{e(r["idempotency_keys"])} idempotency keys</span></header>
+{e(r["idempotency_keys"])} idempotency keys · <a href="/logout">Sign out</a></span></header>
 <main>
 <div class="cards">{cards}</div>
 {problems}
@@ -304,25 +308,131 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
 </main></body></html>"""
 
 
+# ---------------------------------------------------------------- sessions
+# Browsers never see a Basic-auth challenge from a Lambda Function URL (AWS rewrites the
+# WWW-Authenticate header), so people log in with a form and get a signed session cookie.
+SESSION_COOKIE = "txn_session"
+SESSION_SECONDS = 12 * 3600
+
+
+def _session_key(password_sha256: str) -> bytes:
+    # Derived from the stored hash: a new password logs everybody out.
+    return hashlib.sha256(b"txn-ledger-session:" + password_sha256.encode()).digest()
+
+
+def make_session(password_sha256: str, now: int) -> str:
+    expires = str(now + SESSION_SECONDS)
+    sig = hmac.new(_session_key(password_sha256), expires.encode(), hashlib.sha256).hexdigest()
+    return f"{expires}.{sig}"
+
+
+def valid_session(token: str | None, password_sha256: str, now: int) -> bool:
+    if not token or not password_sha256 or "." not in token:
+        return False
+    expires, _, sig = token.partition(".")
+    if not expires.isdigit() or int(expires) < now:
+        return False
+    good = hmac.new(_session_key(password_sha256), expires.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, good)
+
+
+def password_ok(user: str, password: str, expected_user: str, password_sha256: str) -> bool:
+    if not password_sha256:
+        return False
+    digest = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    user_ok = hmac.compare_digest(user.encode(), expected_user.encode())
+    return hmac.compare_digest(digest, password_sha256.lower()) and user_ok
+
+
+def _cookies(event: dict, headers: dict) -> dict[str, str]:
+    raw = list(event.get("cookies") or [])
+    if headers.get("cookie"):
+        raw.extend(headers["cookie"].split(";"))
+    jar = {}
+    for c in raw:
+        name, _, value = c.strip().partition("=")
+        if name:
+            jar[name] = value
+    return jar
+
+
+def _form(event: dict) -> dict[str, str]:
+    body = event.get("body") or ""
+    if event.get("isBase64Encoded"):
+        body = base64.b64decode(body).decode("utf-8", "replace")
+    return {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}
+
+
+def login_page(error: str = "") -> str:
+    msg = f'<p class="err">{e(error)}</p>' if error else ""
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>txn-ledger · sign in</title><style>
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f7f9;
+font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1c2330}}
+@media (prefers-color-scheme:dark){{body{{background:#11141a;color:#e6e8ec}}
+form{{background:#171b22!important;border-color:#262b35!important}}
+input{{background:#11141a;color:#e6e8ec;border-color:#262b35!important}}}}
+form{{background:#fff;border:1px solid #e3e6eb;border-radius:12px;padding:28px;width:320px}}
+h1{{font-size:18px;margin:0 0 4px}} p{{margin:0 0 18px;color:#6b7385;font-size:13px}}
+label{{display:block;font-size:13px;margin:12px 0 4px}}
+input{{width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #d5d9e0;
+border-radius:8px;font:inherit}}
+button{{margin-top:18px;width:100%;padding:10px;border:0;border-radius:8px;
+background:#2f5bd3;color:#fff;font:inherit;font-weight:600;cursor:pointer}}
+.err{{color:#b42318;margin:12px 0 0}}
+</style></head><body>
+<form method="post" action="/login">
+<h1>txn-ledger dashboard</h1><p>Read-only view of the ledger. Please sign in.</p>
+<label for="u">Username</label><input id="u" name="username" value="admin"
+ autocomplete="username" required>
+<label for="p">Password</label><input id="p" name="password" type="password"
+ autocomplete="current-password" required autofocus>
+{msg}<button type="submit">Sign in</button></form></body></html>"""
+
+
+def _page(
+    status: int, body: str, cookies: list[str] | None = None, location: str | None = None
+) -> dict:
+    headers = dict(SECURITY_HEADERS)
+    if location:
+        headers["Location"] = location
+    resp = {"statusCode": status, "headers": headers, "body": body}
+    if cookies:
+        resp["cookies"] = cookies
+    return resp
+
+
 # ---------------------------------------------------------------- lambda
-def handler(event: dict, context: Any = None, ddb=None, sqs=None) -> dict:
+def handler(event: dict, context: Any = None, ddb=None, sqs=None, now: int | None = None) -> dict:
+    now = int(time.time()) if now is None else now
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     user = os.environ.get("DASHBOARD_USER", "admin")
-    if not authorized(
-        headers.get("authorization"), user, os.environ.get("DASHBOARD_PASSWORD_SHA256", "")
-    ):
-        return {
-            "statusCode": 401,
-            "headers": {
-                "WWW-Authenticate": 'Basic realm="txn-ledger", charset="UTF-8"',
-                "Content-Type": "text/plain",
-                "Cache-Control": "no-store",
-            },
-            "body": "Login required",
-        }
+    pw_hash = os.environ.get("DASHBOARD_PASSWORD_SHA256", "")
+    method = (event.get("requestContext", {}).get("http", {}).get("method") or "GET").upper()
+    path = event.get("rawPath") or "/"
+    cookie_attrs = f"Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; Secure; SameSite=Strict"
+
+    if path == "/logout":
+        return _page(
+            303,
+            "",
+            [f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"],
+            "/",
+        )
+    if path == "/login" and method == "POST":
+        form = _form(event)
+        if password_ok(form.get("username", ""), form.get("password", ""), user, pw_hash):
+            token = make_session(pw_hash, now)
+            return _page(303, "", [f"{SESSION_COOKIE}={token}; {cookie_attrs}"], "/")
+        return _page(401, login_page("Wrong username or password."))
+
+    signed_in = valid_session(_cookies(event, headers).get(SESSION_COOKIE), pw_hash, now)
+    if not signed_in and not authorized(headers.get("authorization"), user, pw_hash):
+        return _page(401, login_page())
     s = Settings.from_env()
     ddb = ddb or boto3.client("dynamodb", region_name=s.aws_region)
     sqs = sqs or boto3.client("sqs", region_name=s.aws_region)
     params = event.get("queryStringParameters") or {}
     data = collect(ddb, sqs, s, txn=params.get("txn"))
-    return {"statusCode": 200, "headers": SECURITY_HEADERS, "body": render(data)}
+    return _page(200, render(data))

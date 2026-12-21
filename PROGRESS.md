@@ -37,3 +37,4 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
 ## Dashboard
 - [x] dashboard/app.py (Lambda handler, Basic auth with sha256 of the password, read-only data, HTML escaped), scripts/deploy_dashboard.py (idempotent), tests test_dashboard.py + test_deploy_dashboard.py. config/settings.py now imports python-dotenv lazily (not in the Lambda runtime).
 - [x] Deployed to ap-southeast-2 through the AWS MCP connector (function txn-ledger-dashboard, role TxnLedgerDashboardRole, policy TxnLedgerDashboardPolicy, public Function URL; the password is not stored anywhere in git).
+- [x] Login fix: browsers showed only "Login required" because Lambda Function URLs do not pass the WWW-Authenticate header through, so no password box appeared. The dashboard now has its own sign-in page (form POST /login, signed HttpOnly/Secure/SameSite=Strict session cookie for 12 h, Sign out link). Basic auth still works for scripts. Redeployed to Lambda.
