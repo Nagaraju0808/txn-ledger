@@ -210,3 +210,50 @@ def test_no_float_values():
     assert av(True) == {"BOOL": True}
     assert plain({"a": {"NULL": True}, "b": {"BOOL": False}}) == {"a": None, "b": False}
     assert plain(None) is None
+
+
+def test_flag_without_transaction_row_raises(repo):
+    for state in ("RECEIVED", "VALIDATED", "COMMITTED"):
+        repo.append_event("txn_orphan", state)
+    with pytest.raises(InvalidTransition):
+        repo.flag_transaction("txn_orphan")
+    assert len(repo.get_events("txn_orphan")) == 3  # nothing half-written
+
+
+def test_flag_rejected_transaction_not_allowed(repo):
+    repo.append_event("txn_rej", "RECEIVED")
+    repo.append_event("txn_rej", "REJECTED")
+    with pytest.raises(InvalidTransition):
+        repo.flag_transaction("txn_rej")
+
+
+def test_append_event_gives_up_after_repeated_collisions(repo, monkeypatch):
+    def always_collide(**_kw):
+        raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+
+    monkeypatch.setattr(repo.ddb, "put_item", always_collide)
+    with pytest.raises(RuntimeError):
+        repo.append_event("txn_busy", "RECEIVED")
+
+
+def test_unexpected_dynamodb_errors_are_raised(repo, monkeypatch):
+    def throttled(**_kw):
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "X")
+
+    monkeypatch.setattr(repo.ddb, "put_item", throttled)
+    monkeypatch.setattr(repo.ddb, "transact_write_items", throttled)
+    with pytest.raises(ClientError):
+        repo.record_rejection("s-1", "{}", C.MESSAGE_NOT_JSON, None, None, NOW)
+    with pytest.raises(ClientError):
+        repo.commit_transfer(TransactionRequest.from_dict(body()), payload_hash(body()), NOW)
+
+
+def test_get_events_pages_through_results(service, repo, monkeypatch):
+    out = submit(service)
+    real_query = repo.ddb.query
+
+    def small_pages(**kw):
+        return real_query(**{**kw, "Limit": 1})
+
+    monkeypatch.setattr(repo.ddb, "query", small_pages)
+    assert [e["event_seq"] for e in repo.get_events(out.transaction_id)] == [1, 2, 3]

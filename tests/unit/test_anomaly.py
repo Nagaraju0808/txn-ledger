@@ -181,3 +181,21 @@ def test_sliding_window_inclusive_edge():
     w.add("a", NOW)
     assert w.add("a", NOW + timedelta(seconds=60)) == 2
     assert w.add("a", NOW + timedelta(seconds=61)) == 2
+
+
+def test_flag_failure_is_logged_and_alert_still_sent(alerts, clock, caplog):
+    sns, topic, read = alerts
+
+    class BrokenRepo:
+        def flag_transaction(self, *a):
+            raise RuntimeError("DynamoDB down")
+
+    settings = dataclasses.replace(SETTINGS, alert_topic_arn=topic, high_value_minor=10)
+    d = AnomalyDetector(sns, settings, clock, BrokenRepo())
+    from ledger.models import COMMITTED, TransactionRequest
+
+    req = TransactionRequest.from_dict(body(amount_minor=100))
+    fired = d.observe(Outcome(COMMITTED, "txn_x"), req, req.source_account, NOW)
+    assert fired[0].rule == "HIGH_VALUE" and fired[0].published
+    assert rules(read()) == ["HIGH_VALUE"]
+    assert "could not flag txn_x" in caplog.text

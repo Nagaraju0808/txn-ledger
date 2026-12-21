@@ -34,7 +34,8 @@ RAW_BODY_LIMIT = 4000
 ACTOR = "worker"
 
 # Positions of the items inside the commit transaction.
-IDX_IDEMPOTENCY, IDX_TRANSACTION, IDX_SOURCE, IDX_DEST = 0, 1, 2, 3
+IDX_TRANSACTION, IDX_SOURCE, IDX_DEST = 1, 2, 3
+# Item 0 is the idempotency row (always confirmed with a consistent read in _decide).
 
 
 def iso(dt: datetime) -> str:

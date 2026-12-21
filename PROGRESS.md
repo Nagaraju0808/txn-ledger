@@ -17,4 +17,8 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
 - [x] Step 5: worker/consumer.py (Consumer + build_service, --once, --max-messages, SIGTERM/SIGINT), simulator/producer.py (7 modes), scripts/check_aws.py, seed_accounts.py, report.py; tests test_worker/test_producer/test_scripts.
 - [x] Step 6: tests/unit/test_boundaries.py, test_replay.py (incl. thread races on moto via LockedClient), tests/integration/ (conftest skip unless RUN_INTEGRATION=1, race_same_key, race_overdraw, end_to_end_sqs), TESTING.md. Overdraw test resends retry-exhausted transfers with the same key before asserting exactly 5 commits.
 - [x] Step 7: scripts/ec2_setup.sh, scripts/deploy_update.sh, deploy/txn-worker.service, README.md (mermaid architecture + state machine, code table, idempotency explanation, provision/test/deploy/demo). grep for AWS CLI use: none (only "provision_aws import" lines match).
-- [ ] Step 8: final review, coverage >= 85% on ledger/, single PR
+- [x] Step 8: final review against the 6 goals. Added tests for flag failures, orphan flag, append_event give-up, unexpected DynamoDB errors, event paging, worker main(); removed unused IDX_IDEMPOTENCY; README notes null = missing. Coverage: ledger/ 99%, worker/ 99% (195 unit tests). PR "Complete txn-ledger build" opened.
+
+## What is left (for the user)
+- Click "Confirm subscription" in the AWS SNS e-mail.
+- After the PR is merged: Part E of the guide (clone on EC2, scripts/ec2_setup.sh, fill .env, systemd service, run the demo and RUN_INTEGRATION=1 tests).
