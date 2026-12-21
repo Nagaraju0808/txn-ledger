@@ -15,6 +15,6 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
 - [x] Step 3: ledger/state_machine.py, repository.py (one TransactWriteItems per transfer, CancellationReasons + ALL_OLD mapping, 3 retries), service.py (LedgerService.process_submission), demo.py (seed data); tests/unit/conftest.py + test_repository/test_service/test_state_machine. Extra: flag_transaction() writes the FLAGGED event and sets the row state in one transaction; a redelivered submission_id that was rejected returns the stored rejection.
 - [x] Step 4: ledger/anomaly.py (HIGH_VALUE, VELOCITY, REPLAY_STORM, REJECTION_BURST; in-memory sliding windows; 5-min suppression; HIGH_VALUE/VELOCITY flag the txn even if the alert is suppressed), wired into LedgerService; tests/unit/test_anomaly.py (moto SNS -> SQS).
 - [x] Step 5: worker/consumer.py (Consumer + build_service, --once, --max-messages, SIGTERM/SIGINT), simulator/producer.py (7 modes), scripts/check_aws.py, seed_accounts.py, report.py; tests test_worker/test_producer/test_scripts.
-- [ ] Step 6: boundary / replay / concurrency tests
+- [x] Step 6: tests/unit/test_boundaries.py, test_replay.py (incl. thread races on moto via LockedClient), tests/integration/ (conftest skip unless RUN_INTEGRATION=1, race_same_key, race_overdraw, end_to_end_sqs), TESTING.md. Overdraw test resends retry-exhausted transfers with the same key before asserting exactly 5 commits.
 - [ ] Step 7: EC2 deployment files + README
 - [ ] Step 8: final review, coverage >= 85% on ledger/, single PR
