@@ -11,7 +11,7 @@ Real resource IDs, URLs and ARNs are NOT stored in git. Use `python scripts/chec
   - EC2 txn-ledger-sg + t3.micro txn-ledger-dev (running)
   - conditional-write test passed; demo accounts seeded (ACC-000001/2/3/9)
 - [x] Step 1: scripts/provision_aws.py (idempotent, --dry-run, --no-ec2, --delete) + tests/unit/test_provision.py (9 tests). Also added pytest.ini, requirements*.txt, ruff.toml early because the tests need them.
-- [ ] Step 2: skeleton, model, reason codes, validation
+- [x] Step 2: config/settings.py, ledger/{codes,models,canonical,rules}.py, .env.example, tests (test_rules.py, test_models.py). Notes: txn_type != TRANSFER and memo > 140 chars use FORMAT_INVALID_TYPE; non-object JSON uses MESSAGE_NOT_JSON; payload_hash covers all fields except memo.
 - [ ] Step 3: repository, idempotent writes, events, service
 - [ ] Step 4: anomaly rules + SNS
 - [ ] Step 5: worker, simulator, helper scripts
