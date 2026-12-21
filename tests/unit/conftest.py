@@ -70,3 +70,34 @@ def service(repo, clock):
 def balance(repo, account_id):
     acc = repo.get_account(account_id)
     return acc.balance_minor if acc else None
+
+
+class LockedClient:
+    """Makes each boto3 call atomic (like real DynamoDB), because moto is not thread-safe.
+
+    Threads still interleave *between* calls (read account -> transact write), which is
+    the window where real races happen.
+    """
+
+    def __init__(self, client):
+        import threading
+
+        self._client = client
+        self._lock = threading.Lock()
+
+    def __getattr__(self, name):
+        attr = getattr(self._client, name)
+        if not callable(attr):
+            return attr
+
+        def locked(*args, **kwargs):
+            with self._lock:
+                return attr(*args, **kwargs)
+
+        return locked
+
+
+@pytest.fixture
+def threaded_service(ddb, clock):
+    repo = LedgerRepository(LockedClient(ddb), SETTINGS, clock, rng=random.Random(3))
+    return LedgerService(repo, SETTINGS, clock=clock), repo
