@@ -10,8 +10,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 
-from dotenv import load_dotenv
-
 
 @dataclass(frozen=True)
 class Settings:
@@ -59,5 +57,9 @@ class Settings:
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Load .env (if present) once and build Settings from the environment."""
+    # Imported here so code that only needs Settings.from_env (the Lambda dashboard,
+    # whose runtime has no python-dotenv) does not need the package.
+    from dotenv import load_dotenv
+
     load_dotenv()
     return Settings.from_env()
