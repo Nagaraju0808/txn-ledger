@@ -30,6 +30,7 @@ TABLES: dict[str, list[tuple[str, str, str]]] = {
     "TxnIdempotency": [("idempotency_key", "S", "HASH")],
     "TxnEvents": [("transaction_id", "S", "HASH"), ("event_seq", "N", "RANGE")],
     "TxnRejections": [("submission_id", "S", "HASH")],
+    "TxnSubmissions": [("submission_id", "S", "HASH")],
 }
 TABLE_ENV = {
     "TxnAccounts": "TABLE_ACCOUNTS",
@@ -37,9 +38,11 @@ TABLE_ENV = {
     "TxnIdempotency": "TABLE_IDEMPOTENCY",
     "TxnEvents": "TABLE_EVENTS",
     "TxnRejections": "TABLE_REJECTIONS",
+    "TxnSubmissions": "TABLE_SUBMISSIONS",
 }
-TTL_TABLE = "TxnIdempotency"
 TTL_ATTRIBUTE = "expires_at"
+# Tables whose rows expire by themselves (DynamoDB TTL on expires_at).
+TTL_TABLES = ("TxnIdempotency", "TxnSubmissions")
 QUEUE_NAME = "txn-submissions"
 DLQ_NAME = "txn-submissions-dlq"
 TOPIC_NAME = "txn-anomaly-alerts"
@@ -163,7 +166,8 @@ class Provisioner:
         for name, keys in TABLES.items():
             key_txt = ", ".join(f"{k} {t} {kt}" for k, t, kt in keys)
             say("DynamoDB", name, f"PAY_PER_REQUEST ({key_txt})")
-        say("DynamoDB", f"{TTL_TABLE} TTL", TTL_ATTRIBUTE)
+        for name in TTL_TABLES:
+            say("DynamoDB", f"{name} TTL", TTL_ATTRIBUTE)
         say("SQS", DLQ_NAME, "MessageRetentionPeriod 1209600")
         say("SQS", QUEUE_NAME, "Visibility 60, Wait 20, DLQ maxReceiveCount 3")
         say("SNS", TOPIC_NAME, f"email subscription {email}")
@@ -196,15 +200,16 @@ class Provisioner:
         waiter = self.ddb.get_waiter("table_exists")
         for name in TABLES:
             waiter.wait(TableName=name, WaiterConfig={"Delay": 2, "MaxAttempts": 60})
-        ttl = self.ddb.describe_time_to_live(TableName=TTL_TABLE)["TimeToLiveDescription"]
-        if ttl.get("TimeToLiveStatus") in ("ENABLED", "ENABLING"):
-            say("DynamoDB", f"{TTL_TABLE} TTL", "exists")
-        else:
-            self.ddb.update_time_to_live(
-                TableName=TTL_TABLE,
-                TimeToLiveSpecification={"Enabled": True, "AttributeName": TTL_ATTRIBUTE},
-            )
-            say("DynamoDB", f"{TTL_TABLE} TTL", f"enabled on {TTL_ATTRIBUTE}")
+        for name in TTL_TABLES:
+            ttl = self.ddb.describe_time_to_live(TableName=name)["TimeToLiveDescription"]
+            if ttl.get("TimeToLiveStatus") in ("ENABLED", "ENABLING"):
+                say("DynamoDB", f"{name} TTL", "exists")
+            else:
+                self.ddb.update_time_to_live(
+                    TableName=name,
+                    TimeToLiveSpecification={"Enabled": True, "AttributeName": TTL_ATTRIBUTE},
+                )
+                say("DynamoDB", f"{name} TTL", f"enabled on {TTL_ATTRIBUTE}")
         for name, env in TABLE_ENV.items():
             self.values[env] = name
 

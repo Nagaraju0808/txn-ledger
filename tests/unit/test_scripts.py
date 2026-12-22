@@ -67,13 +67,14 @@ def test_check_aws_all_ok(ddb):
         },
     )["QueueUrl"]
     topic = sns.create_topic(Name="txn-anomaly-alerts")["TopicArn"]
-    ddb.update_time_to_live(
-        TableName="TxnIdempotency",
-        TimeToLiveSpecification={"Enabled": True, "AttributeName": "expires_at"},
-    )
+    for table in ("TxnIdempotency", "TxnSubmissions"):
+        ddb.update_time_to_live(
+            TableName=table,
+            TimeToLiveSpecification={"Enabled": True, "AttributeName": "expires_at"},
+        )
     s = dataclasses.replace(SETTINGS, queue_url=q, dlq_url=dlq, alert_topic_arn=topic)
     results = check_aws.run_checks(s)
-    assert len(results) == 10
+    assert len(results) == 12
     assert all(ok for ok, _ in results), results
 
 

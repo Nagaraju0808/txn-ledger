@@ -417,6 +417,52 @@ class LedgerRepository:
                 return False
             raise
 
+    def record_receipt(
+        self, submission_id: str, outcome: Outcome, now: datetime | None = None
+    ) -> bool:
+        """Remember what happened to one queue message (COMMITTED / REPLAYED / REJECTED).
+
+        This is a lookup aid for the web app, not part of the ledger: it never changes a
+        balance or an event. The first outcome wins (attribute_not_exists), so an SQS
+        redelivery of a committed message, which is processed as a REPLAY, does not
+        overwrite it. Rows expire after RECEIPT_TTL_DAYS. Returns False if one existed.
+        """
+        now = now or self.clock()
+        expires = int((now + timedelta(days=self.s.receipt_ttl_days)).timestamp())
+        item = {
+            "submission_id": av(submission_id),
+            "status": av(outcome.status),
+            "processed_at": av(iso(now)),
+            "expires_at": av(expires),
+        }
+        for name, value in (
+            ("transaction_id", outcome.transaction_id),
+            ("code", outcome.code.value if outcome.code else None),
+            ("field", outcome.field),
+            ("detail", outcome.detail),
+        ):
+            if value:
+                item[name] = av(value)
+        try:
+            self.ddb.put_item(
+                TableName=self.s.table_submissions,
+                Item=item,
+                ConditionExpression="attribute_not_exists(submission_id)",
+            )
+            return True
+        except ClientError as err:
+            if err.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def get_receipt(self, submission_id: str) -> dict | None:
+        item = self.ddb.get_item(
+            TableName=self.s.table_submissions,
+            Key={"submission_id": {"S": submission_id}},
+            ConsistentRead=True,
+        ).get("Item")
+        return plain(item)
+
     # ------------------------------------------------------------------ events
     def append_event(
         self, transaction_id: str, state: State | str, now: datetime | None = None

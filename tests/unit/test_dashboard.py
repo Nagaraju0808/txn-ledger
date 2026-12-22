@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import zipfile
+from urllib.parse import urlencode
 
 import boto3
 import pytest
@@ -51,10 +52,72 @@ def test_fail_closed_without_password_hash():
     assert app.authorized(basic("admin", PASSWORD), "admin", "") is False
 
 
-def test_handler_requires_login(env):
+def test_handler_shows_login_form(env):
     resp = app.handler({"headers": {}})
     assert resp["statusCode"] == 401
-    assert "Basic" in resp["headers"]["WWW-Authenticate"]
+    assert '<form method="post" action="/login">' in resp["body"]
+    assert "WWW-Authenticate" not in resp["headers"]  # Function URLs rewrite it anyway
+
+
+def post_login(username, password, b64=False, now=1_000):
+    form = urlencode({"username": username, "password": password})
+    return app.handler(
+        {
+            "rawPath": "/login",
+            "requestContext": {"http": {"method": "POST"}},
+            "isBase64Encoded": b64,
+            "body": base64.b64encode(form.encode()).decode() if b64 else form,
+        },
+        now=now,
+    )
+
+
+@pytest.mark.parametrize("b64", [False, True])
+def test_login_sets_secure_cookie_and_redirects(env, b64):
+    resp = post_login("admin", PASSWORD, b64)
+    assert resp["statusCode"] == 303 and resp["headers"]["Location"] == "/"
+    [cookie] = resp["cookies"]
+    assert cookie.startswith("txn_session=")
+    for attr in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/"):
+        assert attr in cookie
+
+
+def test_wrong_password_shows_error(env):
+    resp = post_login("admin", "nope")
+    assert resp["statusCode"] == 401 and "Wrong username or password" in resp["body"]
+    assert "cookies" not in resp
+    assert post_login("root", PASSWORD)["statusCode"] == 401
+
+
+def test_session_cookie_grants_access(env, ddb):
+    token = post_login("admin", PASSWORD, now=1_000)["cookies"][0].split(";")[0]
+    ok = app.handler({"cookies": [token]}, ddb=ddb, sqs=None, now=2_000)
+    assert ok["statusCode"] == 200 and "Sign out" in ok["body"]
+    via_header = app.handler({"headers": {"Cookie": "a=b; " + token}}, ddb=ddb, sqs=None, now=2_000)
+    assert via_header["statusCode"] == 200
+    expired = app.handler({"cookies": [token]}, now=1_000 + app.SESSION_SECONDS + 1)
+    assert expired["statusCode"] == 401
+
+
+def test_forged_or_stale_sessions_rejected(env, monkeypatch):
+    now = 5_000
+    good = app.make_session(HASH, now)
+    assert app.valid_session(good, HASH, now)
+    exp, _, sig = good.partition(".")
+    assert not app.valid_session(f"{int(exp) + 9999}.{sig}", HASH, now)  # tampered expiry
+    assert not app.valid_session("garbage", HASH, now)
+    assert not app.valid_session("abc.def", HASH, now)
+    assert not app.valid_session(good, "0" * 64, now)  # password changed -> logged out
+    assert not app.valid_session(good, "", now)
+
+
+def test_logout_clears_cookie():
+    resp = app.handler({"rawPath": "/logout"})
+    assert resp["statusCode"] == 303 and "Max-Age=0" in resp["cookies"][0]
+
+
+def test_password_ok_fails_closed():
+    assert not app.password_ok("admin", PASSWORD, "admin", "")
 
 
 def test_handler_renders_data(env, ddb, service, monkeypatch):

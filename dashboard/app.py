@@ -1,15 +1,17 @@
-"""Read-only web dashboard, served by AWS Lambda through a Function URL.
+"""The txn-ledger web app, served by AWS Lambda through a Function URL.
 
-It shows account balances, ledger health (money conserved, no negative balances,
-no event gaps), transaction and rejection counts, the newest transactions and
-rejections, queue depths, and the event history of one transaction (?txn=...).
+Pages: an overview of the ledger, a form to send one transfer and watch it go through
+every step, one-click demo scenarios, one transaction's history, and "How it works".
 
-Login: HTTP Basic auth. The password is never stored: only its sha256 is kept in
-the DASHBOARD_PASSWORD_SHA256 environment variable. If that variable is missing,
-every request is refused (fail closed).
+What it may do: read the Txn* tables and the queue sizes, and put messages on the
+txn-submissions queue, like any client. It never writes to the ledger tables: the worker
+on EC2 does that, exactly as for every other message.
 
-The Lambda role may only read the Txn* tables and the queue attributes; this code
-never writes anything.
+Login: a sign-in form sets a signed, HttpOnly, Secure, SameSite=Strict session cookie
+(12 hours). HTTP Basic auth also works for reading pages (handy for curl). The password
+is never stored: only its sha256 is kept in DASHBOARD_PASSWORD_SHA256. If that variable is
+missing, every request is refused (fail closed). Every POST needs the session cookie and
+a CSRF token derived from it.
 """
 
 from __future__ import annotations
@@ -18,26 +20,38 @@ import base64
 import binascii
 import hashlib
 import hmac
-import html
+import json
 import os
+import random
 import re
+import secrets
+import time
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import parse_qs
 
 import boto3
 
 from config.settings import Settings
+from dashboard import ui
+from dashboard.ui import e, rupees  # noqa: F401  (rupees is part of this module's API)
 from ledger.repository import plain
 from scripts.report import build_report, scan_all
 
 RECENT = 25
 TXN_ID_RE = re.compile(r"txn_[0-9a-f]{24}")
+MSG_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+AMOUNT_RE = re.compile(r"-?\d+(\.\d{1,2})?")
+MAX_RAW_BODY = 4000
 SECURITY_HEADERS = {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+    "form-action 'self'; frame-ancestors 'none'",
 }
 
 
@@ -58,7 +72,7 @@ def authorized(header: str | None, user: str, password_sha256: str) -> bool:
     return hmac.compare_digest(digest, password_sha256.lower()) and user_ok
 
 
-# ---------------------------------------------------------------- data
+# ---------------------------------------------------------------- reading
 def queue_depth(sqs, url: str) -> dict[str, str]:
     if not url:
         return {"visible": "n/a", "in_flight": "n/a"}
@@ -74,11 +88,11 @@ def queue_depth(sqs, url: str) -> dict[str, str]:
             "visible": a.get("ApproximateNumberOfMessages", "?"),
             "in_flight": a.get("ApproximateNumberOfMessagesNotVisible", "?"),
         }
-    except Exception:  # the dashboard should still render
+    except Exception:  # the page should still render
         return {"visible": "error", "in_flight": "error"}
 
 
-def collect(ddb, sqs, s: Settings, txn: str | None = None) -> dict[str, Any]:
+def collect(ddb, sqs, s: Settings) -> dict[str, Any]:
     accounts = sorted(scan_all(ddb, s.table_accounts), key=lambda a: a["account_id"])
     txns = sorted(
         scan_all(ddb, s.table_transactions),
@@ -90,17 +104,6 @@ def collect(ddb, sqs, s: Settings, txn: str | None = None) -> dict[str, Any]:
         key=lambda r: r.get("rejected_at", ""),
         reverse=True,
     )
-    events: list[dict] = []
-    if txn and TXN_ID_RE.fullmatch(txn):
-        events = ddb.query(
-            TableName=s.table_events,
-            KeyConditionExpression="transaction_id = :t",
-            ExpressionAttributeValues={":t": {"S": txn}},
-            ConsistentRead=True,
-        )["Items"]
-        events = [plain(ev) for ev in events]
-    else:
-        txn = None
     return {
         "report": build_report(ddb, s),
         "accounts": accounts,
@@ -108,221 +111,336 @@ def collect(ddb, sqs, s: Settings, txn: str | None = None) -> dict[str, Any]:
         "rejections": rejections[:RECENT],
         "queue": queue_depth(sqs, s.queue_url),
         "dlq": queue_depth(sqs, s.dlq_url),
-        "txn": txn,
-        "events": events,
     }
 
 
-# ---------------------------------------------------------------- html
-def e(value: Any) -> str:
-    return html.escape("" if value is None else str(value))
+def get(ddb, table: str, key: str, value: str) -> dict | None:
+    item = ddb.get_item(TableName=table, Key={key: {"S": value}}, ConsistentRead=True).get("Item")
+    return plain(item)
 
 
-def rupees(paise: int | None) -> str:
-    if paise is None:
-        return ""
-    sign = "-" if paise < 0 else ""
-    whole, rest = divmod(abs(int(paise)), 100)
-    return f"{sign}₹{whole:,}.{rest:02d}"
+def events_of(ddb, s: Settings, txn_id: str) -> list[dict]:
+    items = ddb.query(
+        TableName=s.table_events,
+        KeyConditionExpression="transaction_id = :t",
+        ExpressionAttributeValues={":t": {"S": txn_id}},
+        ConsistentRead=True,
+    )["Items"]
+    return [plain(i) for i in items]
 
 
-def table(headers: list[str], rows: list[list[str]], empty: str = "Nothing yet") -> str:
-    head = "".join(f"<th>{e(h)}</th>" for h in headers)
-    if not rows:
-        return (
-            f'<table><tr>{head}</tr><tr><td colspan="{len(headers)}" class="muted">'
-            f"{e(empty)}</td></tr></table>"
-        )
-    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
-    return f"<table><tr>{head}</tr>{body}</table>"
+def receipts_for(ddb, s: Settings, ids: list[str]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for i in range(0, len(ids), 100):
+        keys = [{"submission_id": {"S": m}} for m in ids[i : i + 100]]
+        req = {s.table_submissions: {"Keys": keys, "ConsistentRead": True}}
+        while req:
+            resp = ddb.batch_get_item(RequestItems=req)
+            for item in resp["Responses"].get(s.table_submissions, []):
+                row = plain(item)
+                out[row["submission_id"]] = row
+            req = resp.get("UnprocessedKeys") or {}
+    return out
 
 
-def badge(ok: bool, yes: str, no: str) -> str:
-    return f'<span class="badge {"ok" if ok else "bad"}">{e(yes if ok else no)}</span>'
+# ---------------------------------------------------------------- sending
+def iso_now(now: int) -> str:
+    return datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def txn_link(txn_id: str | None) -> str:
-    if not txn_id:
-        return ""
-    return f'<a href="?txn={e(txn_id)}"><code>{e(txn_id)}</code></a>'
+def new_key() -> str:
+    return f"web-{secrets.token_hex(6)}"
 
 
-def render(d: dict[str, Any]) -> str:
-    r = d["report"]
-    healthy = (
-        r["money_conserved"]
-        and not r["negative_balances"]
-        and not r["transactions_with_event_gaps"]
+def sample_body(now: int) -> str:
+    return json.dumps(
+        {
+            "idempotency_key": new_key(),
+            "source_account": "ACC-000001",
+            "dest_account": "ACC-000002",
+            "amount_minor": 25000,
+            "currency": "INR",
+            "txn_type": "TRANSFER",
+            "created_at": iso_now(now),
+            "memo": "raw message from the web app",
+        },
+        indent=2,
     )
-    cards = "".join(
-        f'<div class="card"><div class="label">{e(label)}</div><div class="value">{value}</div>'
-        f"</div>"
-        for label, value in [
-            ("Ledger health", badge(healthy, "Healthy", "Problem")),
-            (
-                "Money conserved",
-                badge(
-                    r["money_conserved"],
-                    rupees(r["balance_total"]),
-                    f"{rupees(r['balance_total'])} ≠ {rupees(r['expected_total'])}",
-                ),
-            ),
-            ("Committed", e(r["transactions_by_state"].get("COMMITTED", 0))),
-            ("Flagged", e(r["transactions_by_state"].get("FLAGGED", 0))),
-            ("Rejected", e(sum(r["rejections_by_code"].values()))),
-            ("Queue / in flight", f"{e(d['queue']['visible'])} / {e(d['queue']['in_flight'])}"),
-            ("Dead-letter queue", e(d["dlq"]["visible"])),
-        ]
-    )
-    accounts = table(
-        ["Account", "Status", "Balance", "Version"],
-        [
-            [
-                f"<code>{e(a['account_id'])}</code>",
-                badge(a.get("status") == "ACTIVE", "ACTIVE", a.get("status", "?")),
-                f'<span class="num">{rupees(a.get("balance_minor"))}</span>',
-                e(a.get("version")),
-            ]
-            for a in d["accounts"]
-        ],
-    )
-    codes = table(
-        ["Rejection code", "Count"],
-        [
-            [f"<code>{e(c)}</code>", e(n)]
-            for c, n in sorted(r["rejections_by_code"].items(), key=lambda x: (-x[1], x[0]))
-        ],
-    )
-    txns = table(
-        ["Committed at (UTC)", "Transaction", "From", "To", "Amount", "State"],
-        [
-            [
-                e(t.get("committed_at", "")[:19].replace("T", " ")),
-                txn_link(t["transaction_id"]),
-                e(t.get("source_account")),
-                e(t.get("dest_account")),
-                f'<span class="num">{rupees(t.get("amount_minor"))}</span>',
-                badge(t.get("state") == "COMMITTED", "COMMITTED", t.get("state", "?")),
-            ]
-            for t in d["transactions"]
-        ],
-    )
-    rejections = table(
-        ["Rejected at (UTC)", "Code", "Field", "Detail", "Source"],
-        [
-            [
-                e(x.get("rejected_at", "")[:19].replace("T", " ")),
-                f"<code>{e(x.get('code'))}</code>",
-                e(x.get("field")),
-                e(x.get("detail")),
-                e(x.get("source_account")),
-            ]
-            for x in d["rejections"]
-        ],
-    )
-    history = ""
-    if d["txn"]:
-        history = (
-            f"<section><h2>Event history for <code>{e(d['txn'])}</code> "
-            f'<a class="small" href="?">close</a></h2>'
-            + table(
-                ["Seq", "State", "At (UTC)", "Actor"],
-                [
-                    [
-                        e(ev.get("event_seq")),
-                        e(ev.get("state")),
-                        e(str(ev.get("at", ""))[:23].replace("T", " ")),
-                        e(ev.get("actor")),
-                    ]
-                    for ev in d["events"]
-                ],
-                "No events for this transaction",
-            )
-            + "</section>"
-        )
-    problems = ""
-    if r["negative_balances"] or r["transactions_with_event_gaps"]:
-        problems = (
-            f'<p class="alert">Negative balances: {e(r["negative_balances"])} · '
-            f"Event gaps: {e(r['transactions_with_event_gaps'])}</p>"
-        )
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
+
+
+def amount_value(text: str) -> int | str:
+    """'250.50' -> 25050 paise. Anything else is sent as typed, so the worker can
+    refuse it with its own reason code (that is the point of the demo)."""
+    t = text.strip()
+    if AMOUNT_RE.fullmatch(t):
+        try:
+            return int(Decimal(t) * 100)
+        except InvalidOperation:  # pragma: no cover - the regex already guards this
+            return t
+    return t
+
+
+def body_from_form(form: dict[str, str], now: int) -> str:
+    body: dict[str, Any] = {
+        "idempotency_key": form.get("idempotency_key", "").strip(),
+        "source_account": form.get("source_account", "").strip(),
+        "dest_account": form.get("dest_account", "").strip(),
+        "amount_minor": amount_value(form.get("amount", "")),
+        "currency": "INR",
+        "txn_type": "TRANSFER",
+        "created_at": iso_now(now),
+    }
+    memo = form.get("memo", "").strip()
+    if memo:
+        body["memo"] = memo
+    return json.dumps(body)
+
+
+def send(sqs, s: Settings, body: str) -> str:
+    return sqs.send_message(QueueUrl=s.queue_url, MessageBody=body)["MessageId"]
+
+
+def run_scenario(sqs, s: Settings, mode: str, now: int) -> list[str]:
+    # Imported here: only this action needs the simulator.
+    from simulator.producer import PARALLEL_MODES, build, send_all
+
+    n = ui.SCENARIOS[mode]["n"]
+    bodies = build(mode, n, datetime.fromtimestamp(now, UTC), s, random.Random())
+    return send_all(lambda b: send(sqs, s, b), bodies, mode in PARALLEL_MODES)
+
+
+def expected_codes(mode: str, now: int, s: Settings) -> list[str] | None:
+    if mode != "invalid":
+        return None
+    from simulator.producer import invalid_messages
+
+    return [c.value for c, _ in invalid_messages(datetime.fromtimestamp(now, UTC), s)]
+
+
+# ---------------------------------------------------------------- sessions
+# Browsers never see a Basic-auth challenge from a Lambda Function URL (AWS rewrites the
+# WWW-Authenticate header), so people log in with a form and get a signed session cookie.
+SESSION_COOKIE = "txn_session"
+SESSION_SECONDS = 12 * 3600
+
+
+def _session_key(password_sha256: str) -> bytes:
+    # Derived from the stored hash: a new password logs everybody out.
+    return hashlib.sha256(b"txn-ledger-session:" + password_sha256.encode()).digest()
+
+
+def make_session(password_sha256: str, now: int) -> str:
+    expires = str(now + SESSION_SECONDS)
+    sig = hmac.new(_session_key(password_sha256), expires.encode(), hashlib.sha256).hexdigest()
+    return f"{expires}.{sig}"
+
+
+def valid_session(token: str | None, password_sha256: str, now: int) -> bool:
+    if not token or not password_sha256 or "." not in token:
+        return False
+    expires, _, sig = token.partition(".")
+    if not expires.isdigit() or int(expires) < now:
+        return False
+    good = hmac.new(_session_key(password_sha256), expires.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, good)
+
+
+def password_ok(user: str, password: str, expected_user: str, password_sha256: str) -> bool:
+    if not password_sha256:
+        return False
+    digest = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    user_ok = hmac.compare_digest(user.encode(), expected_user.encode())
+    return hmac.compare_digest(digest, password_sha256.lower()) and user_ok
+
+
+def _cookies(event: dict, headers: dict) -> dict[str, str]:
+    raw = list(event.get("cookies") or [])
+    if headers.get("cookie"):
+        raw.extend(headers["cookie"].split(";"))
+    jar = {}
+    for c in raw:
+        name, _, value = c.strip().partition("=")
+        if name:
+            jar[name] = value
+    return jar
+
+
+def _form(event: dict) -> dict[str, str]:
+    body = event.get("body") or ""
+    if event.get("isBase64Encoded"):
+        body = base64.b64decode(body).decode("utf-8", "replace")
+    return {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}
+
+
+def csrf_token(password_sha256: str, session: str) -> str:
+    return hmac.new(
+        _session_key(password_sha256), b"csrf:" + session.encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def login_page(error: str = "") -> str:
+    msg = f'<p class="err">{e(error)}</p>' if error else ""
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30">
-<title>txn-ledger dashboard</title>
-<style>
-:root{{--bg:#f6f7f9;--fg:#1c2330;--muted:#6b7385;--line:#e3e6eb;--card:#fff;
---ok:#0f7b4f;--okbg:#e3f5ec;--bad:#b42318;--badbg:#fdecea;--accent:#2f5bd3}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#11141a;--fg:#e6e8ec;--muted:#9aa1ae;
---line:#262b35;--card:#171b22;--okbg:#10301f;--ok:#5fd39b;--badbg:#3a1714;--bad:#ff8a80;
---accent:#8fb0ff}}}}
-*{{box-sizing:border-box}}
-body{{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-background:var(--bg);color:var(--fg)}}
-header{{padding:20px 28px;border-bottom:1px solid var(--line);display:flex;
-justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}}
-h1{{font-size:18px;margin:0}} h2{{font-size:15px;margin:0 0 10px}}
-main{{padding:20px 28px;max-width:1280px;margin:auto}}
-.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;
-margin-bottom:20px}}
-.card,section{{background:var(--card);border:1px solid var(--line);border-radius:10px;
-padding:14px 16px}}
-.label{{color:var(--muted);font-size:12px;margin-bottom:6px}}
-.value{{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}}
-.grid{{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px}}
-@media (max-width:900px){{.grid{{grid-template-columns:1fr}}}}
-section{{margin-bottom:16px;overflow-x:auto}}
-table{{border-collapse:collapse;width:100%}}
-th,td{{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);
-white-space:nowrap}}
-th{{color:var(--muted);font-weight:500;font-size:12px}}
-tr:last-child td{{border-bottom:0}}
-.num{{font-variant-numeric:tabular-nums}} .muted{{color:var(--muted)}}
-code{{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}}
-.badge{{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;
-font-weight:600}}
-.ok{{background:var(--okbg);color:var(--ok)}} .bad{{background:var(--badbg);color:var(--bad)}}
-.value .badge{{font-size:14px;padding:3px 10px}}
-a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline}}
-.small{{font-size:12px;font-weight:400;margin-left:8px}}
-.alert{{background:var(--badbg);color:var(--bad);padding:10px 14px;border-radius:8px}}
+<title>txn-ledger · sign in</title><style>
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f7f9;
+font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1c2330}}
+@media (prefers-color-scheme:dark){{body{{background:#11141a;color:#e6e8ec}}
+form{{background:#171b22!important;border-color:#262b35!important}}
+input{{background:#11141a;color:#e6e8ec;border-color:#262b35!important}}}}
+form{{background:#fff;border:1px solid #e3e6eb;border-radius:12px;padding:28px;width:320px}}
+h1{{font-size:18px;margin:0 0 4px}} p{{margin:0 0 18px;color:#6b7385;font-size:13px}}
+label{{display:block;font-size:13px;margin:12px 0 4px}}
+input{{width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #d5d9e0;
+border-radius:8px;font:inherit}}
+button{{margin-top:18px;width:100%;padding:10px;border:0;border-radius:8px;
+background:#2f5bd3;color:#fff;font:inherit;font-weight:600;cursor:pointer}}
+.err{{color:#b42318;margin:12px 0 0}}
 </style></head><body>
-<header><h1>txn-ledger · ledger dashboard</h1>
-<span class="muted">Read-only · ap-southeast-2 · refreshes every 30 s ·
-{e(r["idempotency_keys"])} idempotency keys</span></header>
-<main>
-<div class="cards">{cards}</div>
-{problems}
-{history}
-<div class="grid">
-<section><h2>Accounts</h2>{accounts}</section>
-<section><h2>Rejections by code</h2>{codes}</section>
-</div>
-<section><h2>Newest transactions</h2>{txns}</section>
-<section><h2>Newest rejections</h2>{rejections}</section>
-</main></body></html>"""
+<form method="post" action="/login">
+<h1>txn-ledger</h1>
+<p>Send transfers, run the demo scenarios and watch the ledger. Please sign in.</p>
+<label for="u">Username</label><input id="u" name="username" value="admin"
+ autocomplete="username" required>
+<label for="p">Password</label><input id="p" name="password" type="password"
+ autocomplete="current-password" required autofocus>
+{msg}<button type="submit">Sign in</button></form></body></html>"""
+
+
+def _page(
+    status: int, body: str, cookies: list[str] | None = None, location: str | None = None
+) -> dict:
+    headers = dict(SECURITY_HEADERS)
+    if location:
+        headers["Location"] = location
+    resp = {"statusCode": status, "headers": headers, "body": body}
+    if cookies:
+        resp["cookies"] = cookies
+    return resp
 
 
 # ---------------------------------------------------------------- lambda
-def handler(event: dict, context: Any = None, ddb=None, sqs=None) -> dict:
+def handler(event: dict, context: Any = None, ddb=None, sqs=None, now: int | None = None) -> dict:
+    now = int(time.time()) if now is None else now
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     user = os.environ.get("DASHBOARD_USER", "admin")
-    if not authorized(
-        headers.get("authorization"), user, os.environ.get("DASHBOARD_PASSWORD_SHA256", "")
-    ):
-        return {
-            "statusCode": 401,
-            "headers": {
-                "WWW-Authenticate": 'Basic realm="txn-ledger", charset="UTF-8"',
-                "Content-Type": "text/plain",
-                "Cache-Control": "no-store",
-            },
-            "body": "Login required",
-        }
+    pw_hash = os.environ.get("DASHBOARD_PASSWORD_SHA256", "")
+    method = (event.get("requestContext", {}).get("http", {}).get("method") or "GET").upper()
+    path = event.get("rawPath") or "/"
+    cookie_attrs = f"Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; Secure; SameSite=Strict"
+
+    if path == "/logout":
+        return _page(
+            303,
+            "",
+            [f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"],
+            "/",
+        )
+    if path == "/login" and method == "POST":
+        form = _form(event)
+        if password_ok(form.get("username", ""), form.get("password", ""), user, pw_hash):
+            token = make_session(pw_hash, now)
+            return _page(303, "", [f"{SESSION_COOKIE}={token}; {cookie_attrs}"], "/")
+        return _page(401, login_page("Wrong username or password."))
+
+    session = _cookies(event, headers).get(SESSION_COOKIE, "")
+    signed_in = valid_session(session, pw_hash, now)
+    if not signed_in and not authorized(headers.get("authorization"), user, pw_hash):
+        return _page(401, login_page())
+    csrf = csrf_token(pw_hash, session) if signed_in else ""
+
     s = Settings.from_env()
     ddb = ddb or boto3.client("dynamodb", region_name=s.aws_region)
     sqs = sqs or boto3.client("sqs", region_name=s.aws_region)
     params = event.get("queryStringParameters") or {}
-    data = collect(ddb, sqs, s, txn=params.get("txn"))
-    return {"statusCode": 200, "headers": SECURITY_HEADERS, "body": render(data)}
+
+    if method == "POST":
+        form = _form(event)
+        # Changes need the browser session and its CSRF token (not Basic auth).
+        if not signed_in or not hmac.compare_digest(form.get("csrf", ""), csrf):
+            return _page(
+                403, ui.layout("Not allowed", "", "<h1>Please reload the page and try again.</h1>")
+            )
+        if path == "/send":
+            return post_send(form, ddb, sqs, s, csrf, now)
+        mode = path.removeprefix("/scenarios/")
+        if path.startswith("/scenarios/") and mode in ui.SCENARIOS:
+            ids = run_scenario(sqs, s, mode, now)
+            return _page(303, "", location=f"/batch/{mode}?ids={','.join(ids)}")
+        return not_found()
+
+    if path in ("/", ""):
+        txn = params.get("txn")
+        if txn:  # old links: /?txn=...
+            if not TXN_ID_RE.fullmatch(txn):
+                return _page(200, ui.overview(collect(ddb, sqs, s)))
+            return txn_view(ddb, s, txn)
+        return _page(200, ui.overview(collect(ddb, sqs, s)))
+    if path == "/send":
+        accounts = sorted(scan_all(ddb, s.table_accounts), key=lambda a: a["account_id"])
+        return _page(200, ui.send_page(accounts, new_key(), sample_body(now), csrf))
+    if path == "/scenarios":
+        acc = get(ddb, s.table_accounts, "account_id", "ACC-000002")
+        bal = int(acc["balance_minor"]) if acc else None
+        return _page(200, ui.scenarios_page(csrf, bal))
+    if path == "/learn":
+        return _page(200, ui.learn_page())
+    if path.startswith("/txn/"):
+        txn = path.removeprefix("/txn/")
+        return txn_view(ddb, s, txn) if TXN_ID_RE.fullmatch(txn) else not_found()
+    if path.startswith("/track/"):
+        mid = path.removeprefix("/track/")
+        if not MSG_ID_RE.fullmatch(mid):
+            return not_found()
+        sent = params.get("t", "")
+        waited = now - int(sent) if sent.isdigit() else None
+        return track_view(ddb, s, mid, csrf, waited)
+    if path.startswith("/batch/"):
+        mode = path.removeprefix("/batch/")
+        ids = [i for i in (params.get("ids") or "").split(",") if MSG_ID_RE.fullmatch(i)][:100]
+        if mode not in ui.SCENARIOS or not ids:
+            return not_found()
+        receipts = receipts_for(ddb, s, ids)
+        report = build_report(ddb, s) if len(receipts) == len(ids) else None
+        return _page(200, ui.batch_page(mode, ids, receipts, expected_codes(mode, now, s), report))
+    return not_found()
+
+
+def not_found() -> dict:
+    return _page(
+        404, ui.layout("Not found", "", "<h1>Page not found</h1><p><a href='/'>Overview</a></p>")
+    )
+
+
+def post_send(form: dict[str, str], ddb, sqs, s: Settings, csrf: str, now: int) -> dict:
+    if form.get("mode") == "json":
+        body = form.get("raw", "")
+    else:
+        body = body_from_form(form, now)
+    if not body.strip() or len(body) > MAX_RAW_BODY:
+        accounts = sorted(scan_all(ddb, s.table_accounts), key=lambda a: a["account_id"])
+        msg = f"The message must be between 1 and {MAX_RAW_BODY} characters."
+        return _page(400, ui.send_page(accounts, new_key(), sample_body(now), csrf, msg))
+    mid = send(sqs, s, body)
+    return _page(303, "", location=f"/track/{mid}?t={now}")
+
+
+def txn_view(ddb, s: Settings, txn_id: str) -> dict:
+    txn = get(ddb, s.table_transactions, "transaction_id", txn_id)
+    return _page(200, ui.txn_page(txn_id, txn, events_of(ddb, s, txn_id)))
+
+
+def track_view(ddb, s: Settings, mid: str, csrf: str, waited: int | None) -> dict:
+    receipt = get(ddb, s.table_submissions, "submission_id", mid)
+    txn, events, rejection, balances = None, [], None, {}
+    if receipt:
+        if receipt.get("transaction_id"):
+            txn = get(ddb, s.table_transactions, "transaction_id", receipt["transaction_id"])
+            events = events_of(ddb, s, receipt["transaction_id"])
+        if receipt.get("status") == "REJECTED":
+            rejection = get(ddb, s.table_rejections, "submission_id", mid)
+        for acc in {(txn or {}).get("source_account"), (txn or {}).get("dest_account")} - {None}:
+            row = get(ddb, s.table_accounts, "account_id", acc)
+            if row:
+                balances[acc] = int(row["balance_minor"])
+    return _page(200, ui.track_page(mid, receipt, txn, events, rejection, balances, csrf, waited))

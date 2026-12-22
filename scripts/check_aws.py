@@ -44,6 +44,7 @@ def run_checks(settings: Settings, session=None) -> list[tuple[bool, str]]:
         settings.table_idempotency,
         settings.table_events,
         settings.table_rejections,
+        settings.table_submissions,
     ):
 
         def desc(t=table):
@@ -52,15 +53,17 @@ def run_checks(settings: Settings, session=None) -> list[tuple[bool, str]]:
 
         check(f"DynamoDB {table}", desc)
 
-    def ttl():
-        d = ddb.describe_time_to_live(TableName=settings.table_idempotency)["TimeToLiveDescription"]
-        ok = (
-            d.get("TimeToLiveStatus") in ("ENABLED", "ENABLING")
-            and d.get("AttributeName") == "expires_at"
-        )
-        return ok, f"{d.get('TimeToLiveStatus')} {d.get('AttributeName', '')}".strip()
+    for table in (settings.table_idempotency, settings.table_submissions):
 
-    check(f"TTL {settings.table_idempotency}", ttl)
+        def ttl(t=table):
+            d = ddb.describe_time_to_live(TableName=t)["TimeToLiveDescription"]
+            ok = (
+                d.get("TimeToLiveStatus") in ("ENABLED", "ENABLING")
+                and d.get("AttributeName") == "expires_at"
+            )
+            return ok, f"{d.get('TimeToLiveStatus')} {d.get('AttributeName', '')}".strip()
+
+        check(f"TTL {table}", ttl)
 
     for label, url in (("SQS queue", settings.queue_url), ("SQS DLQ", settings.dlq_url)):
 
